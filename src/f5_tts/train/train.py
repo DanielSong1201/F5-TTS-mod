@@ -20,6 +20,7 @@ def main(model_cfg):
     model_arc = model_cfg.model.arch
     tokenizer = model_cfg.model.tokenizer
     mel_spec_type = model_cfg.model.mel_spec.mel_spec_type
+    vae_path = model_cfg.model.vae_path
 
     exp_name = f"{model_cfg.model.name}_{mel_spec_type}_{model_cfg.model.tokenizer}_{model_cfg.datasets.name}"
     wandb_resume_id = None
@@ -41,6 +42,7 @@ def main(model_cfg):
     # init trainer
     trainer = Trainer(
         model,
+        vae_path=vae_path,
         epochs=model_cfg.optim.epochs,
         learning_rate=model_cfg.optim.learning_rate,
         num_warmup_updates=model_cfg.optim.num_warmup_updates,
@@ -65,7 +67,7 @@ def main(model_cfg):
         model_cfg_dict=OmegaConf.to_container(model_cfg, resolve=True),
     )
 
-    train_dataset = load_dataset(model_cfg.datasets.name, tokenizer, mel_spec_kwargs=model_cfg.model.mel_spec)
+    train_dataset = load_dataset(model_cfg.datasets.name, tokenizer, mel_spec_kwargs=model_cfg.model.mel_spec,dataset_type=model_cfg.datasets["dataset_type"])
     trainer.train(
         train_dataset,
         num_workers=model_cfg.datasets.num_workers,

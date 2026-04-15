@@ -50,7 +50,7 @@ def main():
     eval_task = args.eval_task
     lang = args.lang
     gen_wav_dir = args.gen_wav_dir
-    metalst = rel_path + f"/data/seedtts_testset/{lang}/meta.lst"  # seed-tts testset
+    metalst = f"/inspire/hdd/global_user/niuzhikang-240108120093/tts_eval_data/seed-tts-eval/seedtts_testset/{lang}/meta.lst"  # seed-tts testset
 
     # NOTE. paraformer-zh result will be slightly different according to the number of gpus, cuz batchsize is different
     #       zh 1.254 seems a result of 4 workers wer_seed_tts
@@ -60,12 +60,12 @@ def main():
     local = args.local
     if local:  # use local custom checkpoint dir
         if lang == "zh":
-            asr_ckpt_dir = "../checkpoints/funasr"  # paraformer-zh dir under funasr
+            asr_ckpt_dir = "/inspire/hdd/global_user/niuzhikang-240108120093/pretrain_ckpt"  # paraformer-zh dir under funasr
         elif lang == "en":
-            asr_ckpt_dir = "../checkpoints/Systran/faster-whisper-large-v3"
+            asr_ckpt_dir = "/inspire/hdd/global_user/niuzhikang-240108120093/pretrain_ckpt/faster-whisper-large-v3/"
     else:
         asr_ckpt_dir = ""  # auto download to cache dir
-    wavlm_ckpt_dir = "../checkpoints/UniSpeech/wavlm_large_finetune.pth"
+    wavlm_ckpt_dir = "/inspire/hdd/global_user/niuzhikang-240108120093/pretrain_ckpt/wavlm_large_finetune.pth"
 
     # --------------------------------------------------------------------------
 
@@ -101,4 +101,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing as mp
+    mp.set_start_method("spawn", force=True)
     main()

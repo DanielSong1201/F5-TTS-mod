@@ -3,12 +3,12 @@ set -e
 export PYTHONWARNINGS="ignore::UserWarning,ignore::FutureWarning"
 
 # Configuration parameters
-MODEL_NAME="F5TTS_v1_Base"
+MODEL_NAME="F5TTS_Small_vocos_char_LibriTTS_100_360_500"
 SEEDS=(0 1 2)
-CKPTSTEPS=(1250000)
-TASKS=("seedtts_test_zh" "seedtts_test_en" "ls_pc_test_clean")
+CKPTSTEPS=(600000)
+TASKS=("ls_pc_test_clean")
 LS_TEST_CLEAN_PATH="data/LibriSpeech/test-clean"
-GPUS="[0,1,2,3,4,5,6,7]"
+GPUS="[0]"
 OFFLINE_MODE=false
 
 # Parse arguments

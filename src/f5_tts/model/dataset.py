@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from f5_tts.model.modules import MelSpec
 from f5_tts.model.utils import default
-
+from f5_tts.model.autoencoder_kl import make_pad_mask
 
 class HFDataset(Dataset):
     def __init__(
@@ -161,6 +161,39 @@ class CustomDataset(Dataset):
             "text": text,
         }
 
+class CustomVAEOnlineDataset(CustomDataset):
+    def __getitem__(self, index):
+        while True:
+            row = self.data[index]
+            audio_path = row["audio_path"]
+            text = row["text"]
+            duration = row["duration"]
+
+            # filter by given length
+            if 0.3 <= duration <= 30:
+                break  # valid
+
+            index = (index + 1) % len(self.data)
+
+        if self.preprocessed_mel:
+            mel_spec = torch.tensor(row["mel_spec"])
+        else:
+            audio, source_sample_rate = torchaudio.load(audio_path)
+
+            # make sure mono input
+            if audio.shape[0] > 1:
+                audio = torch.mean(audio, dim=0, keepdim=True)
+
+            # resample if necessary
+            if source_sample_rate != self.target_sample_rate:
+                resampler = torchaudio.transforms.Resample(source_sample_rate, self.target_sample_rate)
+                audio = resampler(audio)
+
+        return {
+            "audio": audio,
+            "text": text,
+        }
+    
 
 # Dynamic Batch Sampler
 class DynamicBatchSampler(Sampler[list[int]]):
@@ -276,6 +309,27 @@ def load_dataset(
             mel_spec_module=mel_spec_module,
             **mel_spec_kwargs,
         )
+    elif dataset_type == "CustomVAEOnlineDataset":
+        rel_data_path = str(files("f5_tts").joinpath(f"../../data/{dataset_name}_{tokenizer}"))
+        if audio_type == "raw":
+            try:
+                train_dataset = load_from_disk(f"{rel_data_path}/raw")
+            except:  # noqa: E722
+                train_dataset = Dataset_.from_file(f"{rel_data_path}/raw.arrow")
+            preprocessed_mel = False
+        elif audio_type == "mel":
+            train_dataset = Dataset_.from_file(f"{rel_data_path}/mel.arrow")
+            preprocessed_mel = True
+        with open(f"{rel_data_path}/duration.json", "r", encoding="utf-8") as f:
+            data_dict = json.load(f)
+        durations = data_dict["duration"]
+        train_dataset = CustomVAEOnlineDataset(
+            train_dataset,
+            durations=durations,
+            preprocessed_mel=preprocessed_mel,
+            mel_spec_module=mel_spec_module,
+            **mel_spec_kwargs,
+        )
 
     elif dataset_type == "CustomDatasetPath":
         try:
@@ -327,4 +381,31 @@ def collate_fn(batch):
         mel_lengths=mel_lengths,  # records for padding mask
         text=text,
         text_lengths=text_lengths,
+    )
+
+
+def collate_audio_fn(batch):
+    audios = [item["audio"] for item in batch]
+    audio_lengths = torch.LongTensor([audio.shape[-1] for audio in audios])
+    max_audio_length = audio_lengths.amax()
+
+    padded_audios = []
+    for audio in audios:
+        padding = (0, max_audio_length - audio.size(-1))
+        padded_audio = F.pad(audio, padding, value=0)
+        padded_audios.append(padded_audio)
+
+    audios = torch.stack(padded_audios)
+    audio_masks = ~make_pad_mask(audio_lengths, max_audio_length)
+
+    text = [item["text"] for item in batch]
+    text_lengths = torch.LongTensor([len(item) for item in text])
+    
+
+    return dict(
+        audio=audios,
+        audio_lengths=audio_lengths,  # records for padding mask
+        text=text,
+        text_lengths=text_lengths,
+        audio_masks=audio_masks
     )

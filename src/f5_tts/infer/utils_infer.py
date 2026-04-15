@@ -140,6 +140,8 @@ def load_vocoder(vocoder_name="vocos", is_local=False, local_path="", device=dev
 
         vocoder.remove_weight_norm()
         vocoder = vocoder.eval().to(device)
+    elif vocoder_name == "vae":
+        vocoder = None
     return vocoder
 
 

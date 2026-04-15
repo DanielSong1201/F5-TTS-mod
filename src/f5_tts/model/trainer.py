@@ -16,9 +16,9 @@ from torch.utils.data import DataLoader, Dataset, SequentialSampler
 from tqdm import tqdm
 
 from f5_tts.model import CFM
-from f5_tts.model.dataset import DynamicBatchSampler, collate_fn
+from f5_tts.model.dataset import DynamicBatchSampler, collate_fn, collate_audio_fn
 from f5_tts.model.utils import default, exists
-
+from f5_tts.model.autoencoder_kl import build_generator, extract_vae_features
 
 # trainer
 
@@ -29,6 +29,7 @@ class Trainer:
         model: CFM,
         epochs,
         learning_rate,
+        vae_path=None,
         num_warmup_updates=20000,
         save_per_updates=1000,
         keep_last_n_checkpoints: int = -1,  # -1 to keep all, 0 to not save intermediate, > 0 to keep last N checkpoints
@@ -131,6 +132,12 @@ class Trainer:
         self.noise_scheduler = noise_scheduler
 
         self.duration_predictor = duration_predictor
+        if vae_path is not None:
+            self.generator = build_generator(
+                path=vae_path
+            )
+        else:
+            self.generator = None
 
         if bnb_optimizer:
             import bitsandbytes as bnb
@@ -138,7 +145,7 @@ class Trainer:
             self.optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=learning_rate)
         else:
             self.optimizer = AdamW(model.parameters(), lr=learning_rate)
-        self.model, self.optimizer = self.accelerator.prepare(self.model, self.optimizer)
+        self.model, self.optimizer, self.generator = self.accelerator.prepare(self.model, self.optimizer, self.generator)
 
     @property
     def is_main(self):
@@ -262,7 +269,7 @@ class Trainer:
     def train(self, train_dataset: Dataset, num_workers=16, resumable_with_seed: int = None):
         if self.log_samples:
             from f5_tts.infer.utils_infer import cfg_strength, load_vocoder, nfe_step, sway_sampling_coef
-
+            
             vocoder = load_vocoder(
                 vocoder_name=self.vocoder_name, is_local=self.is_local_vocoder, local_path=self.local_vocoder_path
             )
@@ -279,7 +286,7 @@ class Trainer:
         if self.batch_size_type == "sample":
             train_dataloader = DataLoader(
                 train_dataset,
-                collate_fn=collate_fn,
+                collate_fn=collate_fn if self.vocoder_name != "vae" else collate_audio_fn,
                 num_workers=num_workers,
                 pin_memory=True,
                 persistent_workers=True,
@@ -299,7 +306,7 @@ class Trainer:
             )
             train_dataloader = DataLoader(
                 train_dataset,
-                collate_fn=collate_fn,
+                collate_fn=collate_fn if self.vocoder_name != "vae" else collate_audio_fn,
                 num_workers=num_workers,
                 pin_memory=True,
                 persistent_workers=True,
@@ -360,8 +367,19 @@ class Trainer:
             for batch in current_dataloader:
                 with self.accelerator.accumulate(self.model):
                     text_inputs = batch["text"]
-                    mel_spec = batch["mel"].permute(0, 2, 1)
-                    mel_lengths = batch["mel_lengths"]
+                    if self.vocoder_name != "vae":
+                        mel_spec = batch["mel"].permute(0, 2, 1)
+                        mel_lengths = batch["mel_lengths"] # mel_spec.shape: B * T * D
+                    else:
+                        audios = batch["audio"]
+                        audio_lengths = batch["audio_lengths"]
+                        audio_masks = batch["audio_masks"]
+                        mel_spec, mel_mask, mel_lengths = extract_vae_features(
+                            self.accelerator.unwrap_model(self.generator),
+                            audios, audio_masks
+                        )
+                        
+                        # extract vae features
 
                     # TODO. add duration predictor training
                     if self.duration_predictor is not None and self.accelerator.is_local_main_process:
@@ -418,13 +436,16 @@ class Trainer:
                             )
                             generated = generated.to(torch.float32)
                             gen_mel_spec = generated[:, ref_audio_len:, :].permute(0, 2, 1).to(self.accelerator.device)
-                            ref_mel_spec = batch["mel"][0].unsqueeze(0)
+                            ref_mel_spec = mel_spec[0].unsqueeze(0)
                             if self.vocoder_name == "vocos":
                                 gen_audio = vocoder.decode(gen_mel_spec).cpu()
                                 ref_audio = vocoder.decode(ref_mel_spec).cpu()
                             elif self.vocoder_name == "bigvgan":
                                 gen_audio = vocoder(gen_mel_spec).squeeze(0).cpu()
                                 ref_audio = vocoder(ref_mel_spec).squeeze(0).cpu()
+                            elif self.vocoder_name == "vae":
+                                gen_audio = self.accelerator.unwrap_model(self.generator).decode(gen_mel_spec.permute(0,2,1)).squeeze(0).cpu()
+                                ref_audio = self.accelerator.unwrap_model(self.generator).decode(ref_mel_spec).squeeze(0).cpu()
 
                         torchaudio.save(
                             f"{log_samples_path}/update_{global_update}_gen.wav", gen_audio, target_sample_rate
